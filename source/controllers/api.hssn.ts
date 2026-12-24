@@ -3,15 +3,17 @@ import { SigningStargateClient, StdFee } from '@cosmjs/stargate';
 import { config as dotEnvConfig } from 'dotenv';
 dotEnvConfig();
 
-import axios from "axios";
 import { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
+import { loadSettings } from '../config';
+import { isApiKey } from '../services/apiKey';
+import { clientIp } from '../services/clientIp';
+import { verifyCaptcha } from '../services/turnstile';
 
 // import cmd from 'node-cmd';
 const cmd = require('node-cmd');
 
-const apiBaseUrl = "https://challenges.cloudflare.com";
-const secretKey = process.env.COSMOS_SECRETKEY as string;
+const captchaSettings = { ...loadSettings().captcha, secret: process.env.COSMOS_SECRETKEY || '' };
 const COSMOS_CLI_PATH = "/home/ubuntu/.hypergrid-ssn/bin/hypergrid-ssnd";
 
 const maxLimitPerAddr = 5;
@@ -37,22 +39,15 @@ const initCosmosClient = async () => {
 
 const airdrop = async (req: Request, res: Response, next: NextFunction) => {
   try {
+    const captcha = await verifyCaptcha(req.params.token, clientIp(req), captchaSettings);
+    if (!captcha.ok) return res.status(captcha.status).json({ error: captcha.error });
+
     if (!validateCosmosAddress(req.params.user)) {
       return res.status(400).json({ error: 'Invalid cosmos address format' });
     }
     if (!validateAmount(req.params.amount)) {
       return res.status(400).json({ error: 'Amount must be a integer between 1 and 3, eg: 1,2,3' });
     }
-
-    const requestPath = `/turnstile/v0/siteverify`;
-    const body = {
-      secret: secretKey,
-      response: req.params.token,
-    };
-
-    const result = await axios.post(`${apiBaseUrl}${requestPath}`, body);
-
-    if (result.data.success == false) return res.status(401).json({ error: 'You might be a robot' });
 
     const now = Date.now();
     if (now - lastTs > eightHoursTs) {
@@ -104,7 +99,7 @@ const airdropWithApikey = async (req: Request, res: Response, next: NextFunction
     const body: any = req.body;
 
     console.log("hssn body: ", body);
-    if (req.get('API-KEY') != process.env.COSMOS_AIRDROP_API_KEY) return res.status(401).json({ error: 'Invalid apikey' });
+    if (!isApiKey(req.get('API-KEY'), process.env.COSMOS_AIRDROP_API_KEY)) return res.status(401).json({ error: 'Invalid apikey' });
 
     if (!validateCosmosAddress(body.data.user)) {
       return res.status(400).json({ error: 'Invalid cosmos address format' });
