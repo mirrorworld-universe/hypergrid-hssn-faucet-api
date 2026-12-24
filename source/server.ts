@@ -1,54 +1,40 @@
 /** source/server.ts */
-import bodyParser from "body-parser";
-import express, { Express } from "express";
-import http from "http";
-import morgan from "morgan";
+import http from 'http';
+import { createApp } from './app';
+import { loadSettings, LAMPORTS_PER_SOL } from './config';
+import { hssnRoutes, sonicRoutes } from './routes/api';
+import { ClaimService } from './services/claims';
+import { ClaimStore } from './services/claimStore';
+import { SolanaPayout } from './services/solanaPayout';
 
-import api from "./routes/api";
+const SETTLE_EVERY_MS = 30_000;
 
-const router: Express = express();
+const settings = loadSettings();
 
-/** Logging */
-router.use(morgan("combined"));
-/** Parse the request */
-router.use(express.urlencoded({ extended: false }));
-/** Takes care of JSON data */
-router.use(bodyParser.json());
-// router.use(express.json());
+const startSonic = () => {
+  const { limits, captcha } = settings;
+  const claims = new ClaimService(
+    new ClaimStore(settings.claimsDbPath),
+    new SolanaPayout(settings.rpcUrl, settings.keypairPath),
+    limits
+  );
+  const settle = async () => {
+    await claims.settleOutstanding().catch((error) => console.error('open claims could not be settled:', error));
+    setTimeout(settle, SETTLE_EVERY_MS);
+  };
+  settle();
 
-/** RULES OF OUR API */
-router.use((req, res, next) => {
-  // set the CORS policy
-  res.header("Access-Control-Allow-Origin", "*");
-  // set the CORS headers
-  res.header("Access-Control-Allow-Headers", "origin, X-Requested-With, Content-Type, Accept, Authorization");
-  // set the CORS method headers
-  if (req.method === "OPTIONS") {
-    res.header("Access-Control-Allow-Methods", "GET, PATCH, DELETE, POST");
-    return res.status(200).json({});
-  }
-  next();
-});
+  console.log(
+    `Claims per ${limits.windowMs / 3_600_000} h: 1 per wallet, ${limits.perIp} per IP, ${limits.perDevice} per device. ` +
+      `Daily cap: ${limits.dailyCapLamports / LAMPORTS_PER_SOL} SOL. CAPTCHA: ${captcha.hostnames.join(', ')}, action ${captcha.action}`
+  );
+  if (!captcha.secret) console.error('SECRETKEY is not set: every website claim will be refused');
+  if (!settings.apiKey) console.error('SONIC_API_KEY is not set: every partner claim will be refused');
+  return sonicRoutes(settings, claims);
+};
 
-router.use("/", (req, res, next) => {
-  console.log(`Request received for path: ${req.path}`);
-  next();
-});
-
-/** Routes */
-router.use("/", api);
-
-/** Error handling */
-router.use((req, res, next) => {
-  const error = new Error("not found, req_path: " + req.path);
-  return res.status(404).json({
-    message: error.message,
-  });
-});
+const api = process.env.USE_CONTROLLER == 'sonic' ? startSonic() : hssnRoutes();
 
 /** Server */
-const httpServer = http.createServer(router);
 const PORT: any = process.env.PORT ?? 4000;
-httpServer.listen(PORT, () =>
-  console.log(`The server is running on port ${PORT}`)
-);
+http.createServer(createApp(api)).listen(PORT, settings.host, () => console.log(`The server is running on ${settings.host}:${PORT}`));

@@ -7,3 +7,4 @@ logs/
 .wallets
 temp_test/
 env_bak
+data/
